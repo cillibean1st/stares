@@ -166,3 +166,6 @@ def get_company_name(ticker: str) -> str:
     except Exception:
         return ticker
 
+
+# --- 4. live rating all stocks and shares brands to make it a wider data frame
+

@@ -3,6 +3,9 @@
 import matplotlib.pyplot as plt
 import pandas as pd
 import streamlit as st
+import subprocess
+import sys
+from pathlib import Path
 
 from Data_Fetching import (build_rolling_ratings, clean_market_data, get_market_data, get_company_name,)
 
@@ -159,3 +162,33 @@ st.subheader("Zoomed Price View")
 available_tickers = filtered_df["Ticker"].tolist()
 chosen_ticker = st.selectbox("Choose a ticker to inspect", available_tickers)
 render_zoom_chart(cleaned_data.get(chosen_ticker, pd.DataFrame()), chosen_ticker, zoom_days)
+
+# --- ticker_clock call ---
+CLOCK_SCRIPT = Path(__file__).parent / "ticker_clock.py"
+
+if "clock_process" not in st.session_state:
+    st.session_state.clock_process = None
+
+st.sidebar.header("Background Clock")
+col_start, col_stop = st.sidebar.columns(2)
+
+if col_start.button("Start Clock"):
+    proc = st.session_state.clock_process
+    if proc is None or proc.poll() is not None:
+        # Launch ticker_clock.py in the background without blocking Streamlit
+        st.session_state.clock_process = subprocess.Popen(
+            [sys.executable, str(CLOCK_SCRIPT), "--interval", "0.2"],
+            cwd=str(Path(__file__).parent),
+        )
+        st.sidebar.success("Clock started (0.2s)")
+    else:
+        st.sidebar.info("Clock is already running")
+
+if col_stop.button("Stop Clock"):
+    proc = st.session_state.clock_process
+    if proc is not None and proc.poll() is None:
+        proc.terminate()
+        st.session_state.clock_process = None
+        st.sidebar.warning("Clock stopped")
+    else:
+        st.sidebar.info("Clock is not running")

@@ -3,6 +3,7 @@
 
 import pandas as pd
 import yfinance as yf
+import numpy as np
 
 # --- 1. Get market data ---
 def get_market_data(ticker: str, period: str = "1mo", interval: str = "1d") -> pd.DataFrame:

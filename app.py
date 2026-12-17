@@ -4,7 +4,7 @@ import matplotlib.pyplot as plt
 import pandas as pd
 import streamlit as st
 
-from Data_Fetching import build_rolling_ratings, clean_market_data, get_market_data
+from Data_Fetching import (build_rolling_ratings, clean_market_data, get_market_data, get_company_name,)
 
 
 # Set up the main page layout and title
@@ -41,14 +41,16 @@ zoom_days = st.sidebar.slider("Zoom range (last N days)", min_value=5, max_value
 
 @st.cache_data(ttl=300)
 def load_dashboard_data(tickers: list[str], selected_period: str, window: int):
-    # Pull raw data per ticker so we can clean once and reuse across views
+    # Pull raw data and company names per ticker so we can reuse across views
     raw_by_ticker = {}
     cleaned_by_ticker = {}
+    names_by_ticker = {}
 
     for ticker in tickers:
         raw_df = get_market_data(ticker, period=selected_period, interval="1d")
         raw_by_ticker[ticker] = raw_df
         cleaned_by_ticker[ticker] = clean_market_data(raw_df)
+        names_by_ticker[ticker] = get_company_name(ticker)
 
     ratings = build_rolling_ratings(
         tickers=tickers,
@@ -56,11 +58,15 @@ def load_dashboard_data(tickers: list[str], selected_period: str, window: int):
         window=window,
         max_stocks=100,
     )
-    return cleaned_by_ticker, ratings
+    return cleaned_by_ticker, ratings, names_by_ticker
 
 
-def build_ratings_table(cleaned_map: dict[str, pd.DataFrame], ratings_map: dict[str, dict]) -> pd.DataFrame:
-    # Combine rolling risk metrics with overall return across the chosen period
+def build_ratings_table(
+    cleaned_map: dict[str, pd.DataFrame],
+    ratings_map: dict[str, dict],
+    names_map: dict[str, str],
+) -> pd.DataFrame:
+    # Combine rolling risk metrics, company names, and overall return
     table_rows = []
 
     for ticker, metrics in ratings_map.items():
@@ -75,6 +81,7 @@ def build_ratings_table(cleaned_map: dict[str, pd.DataFrame], ratings_map: dict[
 
         row = {
             "Ticker": ticker,
+            "Company": names_map.get(ticker, ticker),
             "Period Return (%)": period_return,
             "Last Close": metrics.get("last_close", 0.0),
             "Rolling Volatility": metrics.get("rolling_volatility", 0.0),
@@ -106,13 +113,13 @@ def render_zoom_chart(df: pd.DataFrame, ticker: str, days: int):
     plt.close(fig)
 
 
-cleaned_data, ratings_dict = load_dashboard_data(DEFAULT_TICKERS, period, rolling_window)
+cleaned_data, ratings_dict, names_dict = load_dashboard_data(DEFAULT_TICKERS, period, rolling_window)
 
 if not ratings_dict:
     st.warning("No ticker ratings could be generated. Check the ticker list or connection.")
     st.stop()
 
-ratings_df = build_ratings_table(cleaned_data, ratings_dict)
+ratings_df = build_ratings_table(cleaned_data, ratings_dict, names_dict)
 
 
 # Render the chosen view

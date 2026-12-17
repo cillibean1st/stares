@@ -157,3 +157,12 @@ def build_rolling_ratings(
 
     return rolling_ratings
 
+# --- COMPANIES REAL NAMES ---
+def get_company_name(ticker: str) -> str:
+    # Look up the company's full or short name from Yahoo Finance
+    try:
+        info = yf.Ticker(ticker).info
+        return info.get("longName") or info.get("shortName") or ticker
+    except Exception:
+        return ticker
+

@@ -207,9 +207,7 @@ st.caption(
 @st.fragment(run_every=0.2)
 def render_live_tick_banner() -> None:
     latest_tick = read_clock_tick()
-    if latest_tick:
-        st.caption(
-        )
+
 
 
 render_live_tick_banner()

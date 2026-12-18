@@ -1,34 +1,75 @@
-#!/bin/usr/env python3
+#!/usr/bin/env python3
 
-
-import pandas as pd
-import yfinance as yf
 import numpy as np
+import pandas as pd
+import requests
+import yfinance as yf
 
-# --- 1. Get market data ---
+
+def get_dynamic_top_tickers(limit: int = 50) -> list[str]:
+    tickers: list[str] = []
+
+    if hasattr(yf, "screen"):
+        for screener_name in (
+            "most_actives",
+            "day_gainers",
+            "growth_technology_stocks",
+            "undervalued_growth_stocks",
+        ):
+            try:
+                result = yf.screen(screener_name)
+                quotes = result.get("quotes", []) if isinstance(result, dict) else []
+                for item in quotes:
+                    symbol = item.get("symbol")
+                    if symbol:
+                        sym = str(symbol).strip().upper()
+                        if sym and sym not in tickers:
+                            tickers.append(sym)
+                    if len(tickers) >= limit:
+                        return tickers[:limit]
+            except Exception as exc:
+                print(f"Screener '{screener_name}' failed: {exc}")
+
+    if len(tickers) < limit:
+        try:
+            url = "https://en.wikipedia.org/wiki/List_of_S%26P_500_companies"
+            headers = {"User-Agent": "Mozilla/5.0"}
+            response = requests.get(url, headers=headers, timeout=10)
+            response.raise_for_status()
+            tables = pd.read_html(response.text)
+            if tables and "Symbol" in tables[0].columns:
+                for raw_sym in tables[0]["Symbol"].dropna().astype(str):
+                    sym = raw_sym.strip().upper().replace(".", "-")
+                    if sym and sym not in tickers:
+                        tickers.append(sym)
+                    if len(tickers) >= limit:
+                        return tickers[:limit]
+        except Exception as exc:
+            print(f"Index fallback failed: {exc}")
+
+    return tickers[:limit]
+
+
 def get_market_data(ticker: str, period: str = "1mo", interval: str = "1d") -> pd.DataFrame:
-    # Fetch historical market data for the given ticker symbol
-    asset = yf.Ticker(ticker)
-    data = asset.history(period=period, interval=interval)
-
-    # Return an empty DataFrame if nothing came back
-    if data.empty:
+    if not ticker:
+        return pd.DataFrame()
+    try:
+        asset = yf.Ticker(ticker)
+        data = asset.history(period=period, interval=interval)
+        if data is None or data.empty:
+            return pd.DataFrame()
+        return data.reset_index()
+    except Exception as exc:
+        print(f"Failed to fetch data for {ticker}: {exc}")
         return pd.DataFrame()
 
-    # Keep dates easy to work with in charts and tables
-    data = data.reset_index()
-    return data
 
-
-# --- 2. Clean Data ---
 def clean_market_data(df: pd.DataFrame) -> pd.DataFrame:
-    # Return an empty frame if there is nothing to clean
     if df is None or df.empty:
         return pd.DataFrame()
 
     cleaned = df.copy()
 
-    # Move the date index into a standard column if needed
     if "Date" not in cleaned.columns and "Datetime" in cleaned.columns:
         cleaned = cleaned.rename(columns={"Datetime": "Date"})
     elif "Date" not in cleaned.columns and isinstance(cleaned.index, pd.DatetimeIndex):
@@ -36,104 +77,64 @@ def clean_market_data(df: pd.DataFrame) -> pd.DataFrame:
         if "index" in cleaned.columns:
             cleaned = cleaned.rename(columns={"index": "Date"})
 
-    # Normalize timestamps and drop timezone offsets for easier plotting
     if "Date" in cleaned.columns:
         cleaned["Date"] = pd.to_datetime(cleaned["Date"], utc=True).dt.tz_localize(None)
         cleaned = cleaned.sort_values("Date").drop_duplicates(subset=["Date"], keep="last")
 
-    # Ensure numeric price and volume columns are clean
-    numeric_cols = ["Open", "High", "Low", "Close", "Volume"]
-    for col in numeric_cols:
+    for col in ["Open", "High", "Low", "Close", "Volume"]:
         if col in cleaned.columns:
             cleaned[col] = pd.to_numeric(cleaned[col], errors="coerce")
 
-    # Drop rows missing a closing price, then forward-fill minor gaps
-    if "Close" in cleaned.columns:
-        cleaned = cleaned.dropna(subset=["Close"])
-        cleaned = cleaned.ffill()
-
-    # Calculate daily returns for volatility and risk metrics
-    if "Close" in cleaned.columns:
-        cleaned["Return"] = cleaned["Close"].pct_change()
-
-    return cleaned.reset_index(drop=True)
-
-def clean_market_data(df: pd.DataFrame) -> pd.DataFrame:
-    # Return an empty frame if there is nothing to clean
-    if df is None or df.empty:
+    if "Close" not in cleaned.columns:
         return pd.DataFrame()
 
-    cleaned = df.copy()
-
-    # Move the date index into a standard column if needed
-    if "Date" not in cleaned.columns and "Datetime" in cleaned.columns:
-        cleaned = cleaned.rename(columns={"Datetime": "Date"})
-    elif "Date" not in cleaned.columns and isinstance(cleaned.index, pd.DatetimeIndex):
-        cleaned = cleaned.reset_index()
-        if "index" in cleaned.columns:
-            cleaned = cleaned.rename(columns={"index": "Date"})
-
-    # Normalize timestamps and drop timezone offsets for easier plotting
-    if "Date" in cleaned.columns:
-        cleaned["Date"] = pd.to_datetime(cleaned["Date"], utc=True).dt.tz_localize(None)
-        cleaned = cleaned.sort_values("Date").drop_duplicates(subset=["Date"], keep="last")
-
-    # Ensure numeric price and volume columns are clean
-    numeric_cols = ["Open", "High", "Low", "Close", "Volume"]
-    for col in numeric_cols:
-        if col in cleaned.columns:
-            cleaned[col] = pd.to_numeric(cleaned[col], errors="coerce")
-
-    # Drop rows missing a closing price, then forward-fill minor gaps
-    if "Close" in cleaned.columns:
-        cleaned = cleaned.dropna(subset=["Close"])
-        cleaned = cleaned.ffill()
-
-    # Calculate daily returns for volatility and risk metrics
-    if "Close" in cleaned.columns:
-        cleaned["Return"] = cleaned["Close"].pct_change()
-
+    cleaned = cleaned.dropna(subset=["Close"]).ffill()
+    cleaned["Return"] = cleaned["Close"].pct_change()
     return cleaned.reset_index(drop=True)
 
-
-
-# --- 3. Ticker Evaluating ---
 
 def evaluate_ticker(df: pd.DataFrame, window: int = 20, trading_days: int = 252) -> dict:
-    # Need enough rows to compute a rolling window cleanly
-    if df.empty or "Return" not in df.columns or len(df) < window:
+    if df is None or df.empty or "Close" not in df.columns or len(df) < 2:
         return {}
 
-    returns = df["Return"].dropna().tail(window)
+    close = df["Close"].dropna()
+    if len(close) < 2:
+        return {}
+
+    first_close = float(close.iloc[0])
+    last_close = float(close.iloc[-1])
+    if first_close <= 0:
+        return {}
+
+    period_return_pct = ((last_close - first_close) / first_close) * 100.0
+
+    returns = df["Return"].dropna().tail(window) if "Return" in df.columns else close.pct_change().dropna().tail(window)
     if returns.empty:
-        return {}
+        rolling_vol = 0.0
+        downside_risk = 0.0
+    else:
+        rolling_vol = float(returns.std() * np.sqrt(trading_days))
+        downside_returns = returns[returns < 0]
+        downside_risk = (
+            float(downside_returns.std() * np.sqrt(trading_days))
+            if len(downside_returns) > 1
+            else 0.0
+        )
 
-    # Annualized volatility from rolling daily return standard deviation
-    rolling_vol = float(returns.std() * np.sqrt(trading_days))
-
-    # Downside deviation focuses only on negative returns (riskier swings)
-    downside_returns = returns[returns < 0]
-    downside_risk = (
-        float(downside_returns.std() * np.sqrt(trading_days))
-        if len(downside_returns) > 1
-        else 0.0
-    )
-
-    # Max drawdown over the rolling window
-    close_window = df["Close"].tail(window)
+    close_window = close.tail(max(2, min(int(window), len(close))))
     rolling_peak = close_window.cummax()
     drawdown = (close_window - rolling_peak) / rolling_peak
     max_drawdown = float(abs(drawdown.min()))
 
-    # Simple composite risk score (higher means higher volatility and drawdown risk)
     risk_score = round((rolling_vol * 0.5) + (downside_risk * 0.3) + (max_drawdown * 0.2), 4)
 
     return {
-        "last_close": round(float(df["Close"].iloc[-1]), 4),
+        "Period Return (%)": round(period_return_pct, 2),
+        "Risk Score": risk_score,
+        "Last Close": round(last_close, 4),
         "rolling_volatility": round(rolling_vol, 4),
         "downside_risk": round(downside_risk, 4),
         "max_drawdown": round(max_drawdown, 4),
-        "risk_score": risk_score,
     }
 
 
@@ -143,29 +144,52 @@ def build_rolling_ratings(
     window: int = 20,
     max_stocks: int = 100,
 ) -> dict[str, dict]:
-    # Keep the list capped at the top N tickers
-    selected_tickers = tickers[:max_stocks]
+    selected_tickers = list(tickers)[:max_stocks]
     rolling_ratings: dict[str, dict] = {}
 
     for ticker in selected_tickers:
         raw_df = market_data_by_ticker.get(ticker, pd.DataFrame())
         cleaned_df = clean_market_data(raw_df)
         metrics = evaluate_ticker(cleaned_df, window=window)
-
         if metrics:
             rolling_ratings[ticker] = metrics
 
     return rolling_ratings
 
-# --- COMPANIES REAL NAMES ---
+
 def get_company_name(ticker: str) -> str:
-    # Look up the company's full or short name from Yahoo Finance
     try:
         info = yf.Ticker(ticker).info
-        return info.get("longName") or info.get("shortName") or ticker
+        if isinstance(info, dict):
+            return info.get("longName") or info.get("shortName") or ticker
     except Exception:
-        return ticker
+        pass
+    return ticker
 
 
-# --- 4. live rating all stocks and shares brands to make it a wider data frame
+def recommend_stocks(ratings_df: pd.DataFrame, top_n: int = 5) -> pd.DataFrame:
+    if ratings_df is None or ratings_df.empty:
+        return pd.DataFrame()
 
+    df = ratings_df.copy()
+    safe_risk = df["Risk Score"].clip(lower=0.05)
+    df["Opportunity Score"] = (df["Period Return (%)"] / safe_risk).round(4)
+
+    avg_return = df["Period Return (%)"].mean()
+    avg_risk = df["Risk Score"].mean()
+
+    def classify_row(row):
+        if row["Period Return (%)"] > 0 and row["Risk Score"] <= avg_risk:
+            if row["Period Return (%)"] >= max(avg_return, 0.0):
+                return "Strong Pick"
+            return "Steady Pick"
+        if row["Period Return (%)"] > 0 and row["Risk Score"] > avg_risk:
+            return "High Risk Watch"
+        return "Avoid / Weak Trend"
+
+    df["Recommendation"] = df.apply(classify_row, axis=1)
+    return (
+        df.sort_values("Opportunity Score", ascending=False)
+        .reset_index(drop=True)
+        .head(top_n)
+    )

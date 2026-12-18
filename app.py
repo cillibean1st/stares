@@ -1,194 +1,294 @@
 #!/usr/bin/env python3
 
-import matplotlib.pyplot as plt
-import pandas as pd
-import streamlit as st
+import json
+import os
 import subprocess
 import sys
 from pathlib import Path
 
-from Data_Fetching import (build_rolling_ratings, clean_market_data, get_market_data, get_company_name,)
+import matplotlib.pyplot as plt
+import numpy as np
+import pandas as pd
+import streamlit as st
 
-
-# Set up the main page layout and title
-st.set_page_config(page_title="Stocks and Shares Dashboard", layout="wide")
-st.title("Stocks and Shares Dashboard")
-
-# Default tickers
-DEFAULT_TICKERS = [
-    "AAPL",
-    "MSFT",
-    "NVDA",
-    "AMZN",
-    "GOOGL",
-    "META",
-    "TSLA",
-    "JPM",
-    "V",
-    "JNJ",
-]
-
-
-# Sidebar controls for navigation and data settings
-st.sidebar.header("Navigation")
-selected_view = st.sidebar.radio(
-    "Select a view",
-    ["Average Overall", "Lowest Risk", "Highest Profit", "High Risk"],
+from Data_Fetching import (
+    build_rolling_ratings,
+    clean_market_data,
+    get_company_name,
+    get_dynamic_top_tickers,
+    get_market_data,
+    recommend_stocks,
 )
 
-st.sidebar.header("Data & Chart Settings")
-period = st.sidebar.selectbox("Historical period", ["1mo", "3mo", "6mo", "1y"], index=1)
-rolling_window = st.sidebar.slider("Rolling window (days)", min_value=5, max_value=60, value=20)
-zoom_days = st.sidebar.slider("Zoom range (last N days)", min_value=5, max_value=180, value=30)
+BASE_DIR = Path(__file__).resolve().parent
+CLOCK_SCRIPT = BASE_DIR / "ticker_clock.py"
+TICK_FILE = BASE_DIR / "clock_tick.json"
+PID_FILE = BASE_DIR / "ticker_clock.pid"
+
+st.set_page_config(
+    page_title="Dynamic Top-50 Stock Evaluator",
+    layout="wide",
+)
 
 
-@st.cache_data(ttl=300)
-def load_dashboard_data(tickers: list[str], selected_period: str, window: int):
-    # Pull raw data and company names per ticker so we can reuse across views
-    raw_by_ticker = {}
-    cleaned_by_ticker = {}
-    names_by_ticker = {}
+def is_pid_running(pid: int) -> bool:
+    if pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+
+
+def ensure_clock_running(interval_sec: float = 0.2) -> None:
+    if not CLOCK_SCRIPT.exists():
+        return
+
+    if PID_FILE.exists():
+        try:
+            existing_pid = int(PID_FILE.read_text(encoding="utf-8").strip())
+            if is_pid_running(existing_pid):
+                return
+        except ValueError:
+            pass
+
+    proc = subprocess.Popen(
+        [sys.executable, str(CLOCK_SCRIPT), "--interval", str(interval_sec)],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    try:
+        PID_FILE.write_text(str(proc.pid), encoding="utf-8")
+    except OSError:
+        pass
+
+
+def read_clock_tick() -> dict:
+    if not TICK_FILE.exists():
+        return {}
+    try:
+        return json.loads(TICK_FILE.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+
+
+@st.cache_data(ttl=300, show_spinner="Fetching live top-50 market tickers...")
+def load_top_50_tickers() -> list[str]:
+    fetched = get_dynamic_top_tickers(limit=50)
+    if not fetched:
+        return []
+    cleaned = [str(sym).strip().upper() for sym in fetched if sym]
+    return list(dict.fromkeys(cleaned))[:50]
+
+
+@st.cache_data(ttl=300, show_spinner="Loading market data and rolling ratings...")
+def load_dashboard_data(
+    tickers: tuple[str, ...],
+    period: str,
+    rolling_window: int,
+) -> tuple[dict[str, pd.DataFrame], dict[str, dict], dict[str, str]]:
+    cleaned_data: dict[str, pd.DataFrame] = {}
+    names_dict: dict[str, str] = {}
 
     for ticker in tickers:
-        raw_df = get_market_data(ticker, period=selected_period, interval="1d")
-        raw_by_ticker[ticker] = raw_df
-        cleaned_by_ticker[ticker] = clean_market_data(raw_df)
-        names_by_ticker[ticker] = get_company_name(ticker)
+        raw_df = get_market_data(ticker, period=period)
+        clean_df = clean_market_data(raw_df)
+        if clean_df.empty:
+            continue
 
-    ratings = build_rolling_ratings(
-        tickers=tickers,
-        market_data_by_ticker=raw_by_ticker,
-        window=window,
-        max_stocks=100,
+        cleaned_data[ticker] = clean_df
+        names_dict[ticker] = get_company_name(ticker)
+
+    ratings_dict = (
+        build_rolling_ratings(
+            tickers=list(cleaned_data.keys()),
+            market_data_by_ticker=cleaned_data,
+            window=rolling_window,
+            max_stocks=50,
+        )
+        if cleaned_data
+        else {}
     )
-    return cleaned_by_ticker, ratings, names_by_ticker
+
+    return cleaned_data, ratings_dict, names_dict
 
 
 def build_ratings_table(
-    cleaned_map: dict[str, pd.DataFrame],
-    ratings_map: dict[str, dict],
-    names_map: dict[str, str],
+    ratings_dict: dict[str, dict],
+    names_dict: dict[str, str],
 ) -> pd.DataFrame:
-    # Combine rolling risk metrics, company names, and overall return
-    table_rows = []
+    rows = []
+    for ticker, metrics in ratings_dict.items():
+        rows.append(
+            {
+                "Ticker": ticker,
+                "Company": names_dict.get(ticker, ticker),
+                "Period Return (%)": round(float(metrics.get("Period Return (%)", 0.0)), 2),
+                "Risk Score": round(float(metrics.get("Risk Score", 0.0)), 4),
+                "Last Close": round(float(metrics.get("Last Close", 0.0)), 2),
+            }
+        )
 
-    for ticker, metrics in ratings_map.items():
-        df = cleaned_map.get(ticker, pd.DataFrame())
-        period_return = 0.0
+    if not rows:
+        return pd.DataFrame(
+            columns=["Ticker", "Company", "Period Return (%)", "Risk Score", "Last Close"]
+        )
 
-        if not df.empty and len(df) > 1 and "Close" in df.columns:
-            start_close = float(df["Close"].iloc[0])
-            end_close = float(df["Close"].iloc[-1])
-            if start_close > 0:
-                period_return = round(((end_close - start_close) / start_close) * 100, 2)
-
-        row = {
-            "Ticker": ticker,
-            "Company": names_map.get(ticker, ticker),
-            "Period Return (%)": period_return,
-            "Last Close": metrics.get("last_close", 0.0),
-            "Rolling Volatility": metrics.get("rolling_volatility", 0.0),
-            "Downside Risk": metrics.get("downside_risk", 0.0),
-            "Max Drawdown": metrics.get("max_drawdown", 0.0),
-            "Risk Score": metrics.get("risk_score", 0.0),
-        }
-        table_rows.append(row)
-
-    return pd.DataFrame(table_rows)
+    return pd.DataFrame(rows)
 
 
-def render_zoom_chart(df: pd.DataFrame, ticker: str, days: int):
-    # Plot a zoomed slice of recent closing prices with Matplotlib
-    if df.empty or "Date" not in df.columns or "Close" not in df.columns:
-        st.info("No price history available for this ticker.")
-        return
+def filter_by_view(ratings_df: pd.DataFrame, view_mode: str) -> pd.DataFrame:
+    if ratings_df.empty:
+        return ratings_df
 
-    zoomed = df.tail(days).copy()
-    fig, ax = plt.subplots(figsize=(10, 4))
-    ax.plot(zoomed["Date"], zoomed["Close"], linewidth=2)
-    ax.set_title(f"{ticker} Closing Price (Last {len(zoomed)} Days)")
-    ax.set_xlabel("Date")
-    ax.set_ylabel("Close Price")
-    ax.grid(True, linestyle="--", alpha=0.4)
-    fig.autofmt_xdate()
+    if view_mode == "Lowest Risk":
+        return ratings_df.sort_values(
+            ["Risk Score", "Period Return (%)"], ascending=[True, False]
+        ).reset_index(drop=True)
+    if view_mode == "Highest Profit":
+        return ratings_df.sort_values(
+            ["Period Return (%)", "Risk Score"], ascending=[False, True]
+        ).reset_index(drop=True)
+    if view_mode == "High Risk":
+        high_cutoff = ratings_df["Risk Score"].median()
+        subset = ratings_df[ratings_df["Risk Score"] >= high_cutoff]
+        return subset.sort_values("Period Return (%)", ascending=False).reset_index(drop=True)
 
-    st.pyplot(fig)
-    plt.close(fig)
+    ranked = ratings_df.copy()
+    safe_risk = ranked["Risk Score"].clip(lower=0.05)
+    ranked["Opportunity Score"] = np.round(ranked["Period Return (%)"] / safe_risk, 4)
+    return ranked.sort_values("Opportunity Score", ascending=False).reset_index(drop=True)
 
 
-cleaned_data, ratings_dict, names_dict = load_dashboard_data(DEFAULT_TICKERS, period, rolling_window)
+# Start clock automatically in the background
+ensure_clock_running(interval_sec=0.2)
 
-if not ratings_dict:
-    st.warning("No ticker ratings could be generated. Check the ticker list or connection.")
+st.sidebar.title("Scanner Controls")
+
+if st.sidebar.button("Refresh Top-50 Universe", width="stretch"):
+    load_top_50_tickers.clear()
+    load_dashboard_data.clear()
+    st.rerun()
+
+view_mode = st.sidebar.selectbox(
+    "Strategy View",
+    ["Average Overall", "Lowest Risk", "Highest Profit", "High Risk"],
+)
+period = st.sidebar.selectbox("Lookback Period", ["1mo", "3mo", "6mo", "1y"], index=0)
+rolling_window = st.sidebar.slider("Rolling Window (days)", min_value=5, max_value=30, value=14)
+top_n_recs = st.sidebar.slider("Recommendations Shown", min_value=3, max_value=15, value=5)
+ui_refresh_sec = st.sidebar.slider("UI Auto-Refresh Interval (s)", min_value=2, max_value=60, value=10)
+
+tick_info = read_clock_tick()
+st.sidebar.caption(
+    f"Clock Status: Active (Tick #{tick_info.get('tick', 0)} @ {tick_info.get('interval', 0.2)}s)"
+)
+
+TOP_50_TICKERS: list[str] = load_top_50_tickers()
+
+st.title("Dynamic Top-50 Stock Evaluator")
+
+if not TOP_50_TICKERS:
+    st.error(
+        "TOP_50_TICKERS is currently empty. Check `get_dynamic_top_tickers` in `Data_Fetching.py` "
+        "and click **Refresh Top-50 Universe**."
+    )
     st.stop()
 
-ratings_df = build_ratings_table(cleaned_data, ratings_dict, names_dict)
+st.caption(
+    f"Active dynamic pool: **{len(TOP_50_TICKERS)}** live tickers — "
+    f"{', '.join(TOP_50_TICKERS[:12])}{'...' if len(TOP_50_TICKERS) > 12 else ''}"
+)
 
 
-# Render the chosen view
-if selected_view == "Lowest Risk":
-    st.subheader("Lowest Risk")
-    st.caption("Sorted from lowest to highest composite risk score.")
-    filtered_df = ratings_df.sort_values("Risk Score", ascending=True).reset_index(drop=True)
-
-elif selected_view == "Highest Profit":
-    st.subheader("Highest Profit")
-    st.caption("Sorted from highest to lowest return over the selected period.")
-    filtered_df = ratings_df.sort_values("Period Return (%)", ascending=False).reset_index(drop=True)
-
-elif selected_view == "High Risk":
-    st.subheader("High Risk")
-    st.caption("Sorted from highest to lowest composite risk score.")
-    filtered_df = ratings_df.sort_values("Risk Score", ascending=False).reset_index(drop=True)
-
-else:
-    st.subheader("Average Overall")
-    st.caption("Summary averages across evaluated tickers.")
-    filtered_df = ratings_df.sort_values("Ticker", ascending=True).reset_index(drop=True)
-
-    c1, c2, c3 = st.columns(3)
-    c1.metric("Average Return (%)", f"{filtered_df['Period Return (%)'].mean():.2f}%")
-    c2.metric("Average Volatility", f"{filtered_df['Rolling Volatility'].mean():.4f}")
-    c3.metric("Average Risk Score", f"{filtered_df['Risk Score'].mean():.4f}")
-
-
-# Display the ranked or overview table
-st.dataframe(filtered_df, use_container_width=True, hide_index=True)
-
-
-# Zoomable chart section for inspecting individual tickers
-st.divider()
-st.subheader("Zoomed Price View")
-available_tickers = filtered_df["Ticker"].tolist()
-chosen_ticker = st.selectbox("Choose a ticker to inspect", available_tickers)
-render_zoom_chart(cleaned_data.get(chosen_ticker, pd.DataFrame()), chosen_ticker, zoom_days)
-
-# --- ticker_clock call ---
-CLOCK_SCRIPT = Path(__file__).parent / "ticker_clock.py"
-
-if "clock_process" not in st.session_state:
-    st.session_state.clock_process = None
-
-st.sidebar.header("Background Clock")
-col_start, col_stop = st.sidebar.columns(2)
-
-if col_start.button("Start Clock"):
-    proc = st.session_state.clock_process
-    if proc is None or proc.poll() is not None:
-        # Launch ticker_clock.py in the background without blocking Streamlit
-        st.session_state.clock_process = subprocess.Popen(
-            [sys.executable, str(CLOCK_SCRIPT), "--interval", "0.2"],
-            cwd=str(Path(__file__).parent),
+@st.fragment(run_every=ui_refresh_sec)
+def render_live_evaluation(
+    tickers: tuple[str, ...],
+    selected_period: str,
+    window: int,
+    active_view: str,
+    n_recs: int,
+) -> None:
+    latest_tick = read_clock_tick()
+    if latest_tick:
+        st.caption(
+            f"Last clock tick: **#{latest_tick.get('tick', 0)}** "
+            f"({latest_tick.get('timestamp', 'n/a')}) — auto-refreshing every {ui_refresh_sec}s"
         )
-        st.sidebar.success("Clock started (0.2s)")
-    else:
-        st.sidebar.info("Clock is already running")
 
-if col_stop.button("Stop Clock"):
-    proc = st.session_state.clock_process
-    if proc is not None and proc.poll() is None:
-        proc.terminate()
-        st.session_state.clock_process = None
-        st.sidebar.warning("Clock stopped")
-    else:
-        st.sidebar.info("Clock is not running")
+    cleaned_data, ratings_dict, names_dict = load_dashboard_data(
+        tickers, selected_period, window
+    )
+    ratings_df = build_ratings_table(ratings_dict, names_dict)
+
+    if ratings_df.empty:
+        st.warning("No valid rating rows could be built from the current top-50 tickers.")
+        return
+
+    st.subheader("Top Stock Recommendations")
+    st.caption(
+        "Generated from the live top-50 universe using return relative to risk score. "
+        "For research and screening only, not financial advice."
+    )
+
+    recs_df = recommend_stocks(ratings_df, top_n=n_recs)
+    rec_cols = [
+        c
+        for c in [
+            "Ticker",
+            "Company",
+            "Recommendation",
+            "Opportunity Score",
+            "Period Return (%)",
+            "Risk Score",
+            "Last Close",
+        ]
+        if c in recs_df.columns
+    ]
+    st.dataframe(recs_df[rec_cols], width="stretch", hide_index=True)
+
+    st.divider()
+
+    st.subheader(f"View: {active_view}")
+    view_df = filter_by_view(ratings_df, active_view)
+    st.dataframe(view_df, width="stretch", hide_index=True)
+
+    available_tickers = [t for t in view_df["Ticker"].tolist() if t in cleaned_data]
+    if available_tickers:
+        selected_ticker = st.selectbox("Inspect Ticker Price History", available_tickers)
+        hist_df = cleaned_data[selected_ticker]
+
+        zoom_points = st.slider(
+            "Zoom Window (recent data points)",
+            min_value=min(10, len(hist_df)),
+            max_value=len(hist_df),
+            value=min(60, len(hist_df)),
+        )
+        zoomed = hist_df.tail(zoom_points)
+
+        close_col = "Close" if "Close" in zoomed.columns else zoomed.columns[0]
+        fig, ax = plt.subplots(figsize=(10, 4))
+        ax.plot(zoomed.index, zoomed[close_col], linewidth=2)
+        ax.set_title(
+            f"{selected_ticker} ({names_dict.get(selected_ticker, selected_ticker)}) — {close_col}"
+        )
+        ax.set_xlabel("Date")
+        ax.set_ylabel("Price")
+        ax.grid(True, alpha=0.3)
+        fig.tight_layout()
+        st.pyplot(fig)
+        plt.close(fig)
+
+
+render_live_evaluation(
+    tuple(TOP_50_TICKERS),
+    period,
+    rolling_window,
+    view_mode,
+    top_n_recs,
+)

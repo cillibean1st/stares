@@ -195,7 +195,20 @@ view_mode = st.sidebar.selectbox(
     "Strategy View",
     ["Average Overall", "Lowest Risk", "Highest Profit", "High Risk"],
 )
-period = st.sidebar.selectbox("Lookback Period", ["1mo", "3mo", "6mo", "1y"], index=0)
+
+LOOKBACK_OPTIONS = [
+    "1y",
+    "6mo",
+    "3mo",
+    "1mo",
+    "7 days",
+    "1 day",
+    "6hrs",
+    "3 hrs",
+    "1 hr",
+    "15 mins",
+]
+period = st.sidebar.selectbox("Lookback Period", LOOKBACK_OPTIONS, index = 3)
 rolling_window = st.sidebar.slider("Rolling Window (days)", min_value=5, max_value=30, value=14)
 top_n_recs = st.sidebar.slider("Recommendations Shown", min_value=3, max_value=15, value=5)
 

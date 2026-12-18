@@ -165,7 +165,7 @@ def filter_by_view(ratings_df: pd.DataFrame, view_mode: str) -> pd.DataFrame:
     return ranked.sort_values("Opportunity Score", ascending=False).reset_index(drop=True)
 
 
-# Start clock automatically in the background
+# Start clock automatically at 0.2s interval
 ensure_clock_running(interval_sec=0.2)
 
 st.sidebar.title("Scanner Controls")
@@ -182,12 +182,6 @@ view_mode = st.sidebar.selectbox(
 period = st.sidebar.selectbox("Lookback Period", ["1mo", "3mo", "6mo", "1y"], index=0)
 rolling_window = st.sidebar.slider("Rolling Window (days)", min_value=5, max_value=30, value=14)
 top_n_recs = st.sidebar.slider("Recommendations Shown", min_value=3, max_value=15, value=5)
-ui_refresh_sec = st.sidebar.slider("UI Auto-Refresh Interval (s)", min_value=2, max_value=60, value=10)
-
-tick_info = read_clock_tick()
-st.sidebar.caption(
-    f"Clock Status: Active (Tick #{tick_info.get('tick', 0)} @ {tick_info.get('interval', 0.2)}s)"
-)
 
 TOP_50_TICKERS: list[str] = load_top_50_tickers()
 
@@ -206,89 +200,77 @@ st.caption(
 )
 
 
-@st.fragment(run_every=ui_refresh_sec)
-def render_live_evaluation(
-    tickers: tuple[str, ...],
-    selected_period: str,
-    window: int,
-    active_view: str,
-    n_recs: int,
-) -> None:
+@st.fragment(run_every=0.2)
+def render_live_tick_banner() -> None:
     latest_tick = read_clock_tick()
     if latest_tick:
         st.caption(
             f"Last clock tick: **#{latest_tick.get('tick', 0)}** "
-            f"({latest_tick.get('timestamp', 'n/a')}) — auto-refreshing every {ui_refresh_sec}s"
+            f"({latest_tick.get('timestamp', 'n/a')}) — ticking every 0.2s"
         )
 
-    cleaned_data, ratings_dict, names_dict = load_dashboard_data(
-        tickers, selected_period, window
-    )
-    ratings_df = build_ratings_table(ratings_dict, names_dict)
 
-    if ratings_df.empty:
-        st.warning("No valid rating rows could be built from the current top-50 tickers.")
-        return
+render_live_tick_banner()
 
-    st.subheader("Top Stock Recommendations")
-    st.caption(
-        "Generated from the live top-50 universe using return relative to risk score. "
-        "For research and screening only, not financial advice."
-    )
-
-    recs_df = recommend_stocks(ratings_df, top_n=n_recs)
-    rec_cols = [
-        c
-        for c in [
-            "Ticker",
-            "Company",
-            "Recommendation",
-            "Opportunity Score",
-            "Period Return (%)",
-            "Risk Score",
-            "Last Close",
-        ]
-        if c in recs_df.columns
-    ]
-    st.dataframe(recs_df[rec_cols], width="stretch", hide_index=True)
-
-    st.divider()
-
-    st.subheader(f"View: {active_view}")
-    view_df = filter_by_view(ratings_df, active_view)
-    st.dataframe(view_df, width="stretch", hide_index=True)
-
-    available_tickers = [t for t in view_df["Ticker"].tolist() if t in cleaned_data]
-    if available_tickers:
-        selected_ticker = st.selectbox("Inspect Ticker Price History", available_tickers)
-        hist_df = cleaned_data[selected_ticker]
-
-        zoom_points = st.slider(
-            "Zoom Window (recent data points)",
-            min_value=min(10, len(hist_df)),
-            max_value=len(hist_df),
-            value=min(60, len(hist_df)),
-        )
-        zoomed = hist_df.tail(zoom_points)
-
-        close_col = "Close" if "Close" in zoomed.columns else zoomed.columns[0]
-        fig, ax = plt.subplots(figsize=(10, 4))
-        ax.plot(zoomed.index, zoomed[close_col], linewidth=2)
-        ax.set_title(
-            f"{selected_ticker} ({names_dict.get(selected_ticker, selected_ticker)}) — {close_col}"
-        )
-        ax.set_xlabel("Date")
-        ax.set_ylabel("Price")
-        ax.grid(True, alpha=0.3)
-        fig.tight_layout()
-        st.pyplot(fig)
-        plt.close(fig)
-
-
-render_live_evaluation(
-    tuple(TOP_50_TICKERS),
-    period,
-    rolling_window,
-    view_mode,
-    top_n_recs,
+cleaned_data, ratings_dict, names_dict = load_dashboard_data(
+    tuple(TOP_50_TICKERS), period, rolling_window
 )
+ratings_df = build_ratings_table(ratings_dict, names_dict)
+
+if ratings_df.empty:
+    st.warning("No valid rating rows could be built from the current top-50 tickers.")
+    st.stop()
+
+st.subheader("Top Stock Recommendations")
+st.caption(
+    "Generated from the live top-50 universe using return relative to risk score. "
+    "For research and screening only, not financial advice."
+)
+
+recs_df = recommend_stocks(ratings_df, top_n=top_n_recs)
+rec_cols = [
+    c
+    for c in [
+        "Ticker",
+        "Company",
+        "Recommendation",
+        "Opportunity Score",
+        "Period Return (%)",
+        "Risk Score",
+        "Last Close",
+    ]
+    if c in recs_df.columns
+]
+st.dataframe(recs_df[rec_cols], width="stretch", hide_index=True)
+
+st.divider()
+
+st.subheader(f"View: {view_mode}")
+view_df = filter_by_view(ratings_df, view_mode)
+st.dataframe(view_df, width="stretch", hide_index=True)
+
+available_tickers = [t for t in view_df["Ticker"].tolist() if t in cleaned_data]
+if available_tickers:
+    selected_ticker = st.selectbox("Inspect Ticker Price History", available_tickers)
+    hist_df = cleaned_data[selected_ticker]
+
+    zoom_points = st.slider(
+        "Zoom Window (recent data points)",
+        min_value=min(10, len(hist_df)),
+        max_value=len(hist_df),
+        value=min(60, len(hist_df)),
+    )
+    zoomed = hist_df.tail(zoom_points)
+
+    close_col = "Close" if "Close" in zoomed.columns else zoomed.columns[0]
+    fig, ax = plt.subplots(figsize=(10, 4))
+    ax.plot(zoomed.index, zoomed[close_col], linewidth=2)
+    ax.set_title(
+        f"{selected_ticker} ({names_dict.get(selected_ticker, selected_ticker)}) — {close_col}"
+    )
+    ax.set_xlabel("Date")
+    ax.set_ylabel("Price")
+    ax.grid(True, alpha=0.3)
+    fig.tight_layout()
+    st.pyplot(fig)
+    plt.close(fig)

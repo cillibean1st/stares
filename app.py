@@ -5,7 +5,7 @@ import os
 import subprocess
 import sys
 from pathlib import Path
-
+from PIL import Image
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
@@ -25,12 +25,24 @@ CLOCK_SCRIPT = BASE_DIR / "ticker_clock.py"
 TICK_FILE = BASE_DIR / "clock_tick.json"
 PID_FILE = BASE_DIR / "ticker_clock.pid"
 
+
+
+
+TITLE_IMAGE_PATH = BASE_DIR/ "stares_candles.png"
+title_img = Image.open(TITLE_IMAGE_PATH) if TITLE_IMAGE_PATH.exists() else None
+
 st.set_page_config(
-    page_title="Dynamic Top-50 Stock Evaluator",
+    page_title="Stares",
+    page_icon=title_img,
     layout="wide",
 )
 
-
+col_img, col_title = st.columns([1, 7], vertical_alignment="center")
+with col_img:
+    if title_img is not None:
+        st.image(title_img, width="stretch")
+with col_title:
+    st.title("Stares")
 def is_pid_running(pid: int) -> bool:
     if pid <= 0:
         return False

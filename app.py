@@ -205,7 +205,6 @@ def render_live_tick_banner() -> None:
     latest_tick = read_clock_tick()
     if latest_tick:
         st.caption(
-            f"Last clock tick: **#{latest_tick.get('tick', 0)}** "
             f"({latest_tick.get('timestamp', 'n/a')}) — ticking every 0.2s"
         )
 

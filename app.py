@@ -77,6 +77,7 @@ def read_clock_tick() -> dict:
         return {}
 
 
+
 @st.cache_data(ttl=300, show_spinner="Fetching live top-50 market tickers...")
 def load_top_50_tickers() -> list[str]:
     fetched = get_dynamic_top_tickers(limit=50)
@@ -86,6 +87,9 @@ def load_top_50_tickers() -> list[str]:
     return list(dict.fromkeys(cleaned))[:50]
 
 
+@st.cache_data(ttl=3600, show_spinner=False)
+def cached_company_name(ticker: str) -> str:
+    return get_company_name(ticker)
 @st.cache_data(ttl=300, show_spinner="Loading market data and rolling ratings...")
 def load_dashboard_data(
     tickers: tuple[str, ...],
@@ -102,7 +106,7 @@ def load_dashboard_data(
             continue
 
         cleaned_data[ticker] = clean_df
-        names_dict[ticker] = get_company_name(ticker)
+        names_dict[ticker] = cached_company_name(ticker)
 
     ratings_dict = (
         build_rolling_ratings(
@@ -205,7 +209,6 @@ def render_live_tick_banner() -> None:
     latest_tick = read_clock_tick()
     if latest_tick:
         st.caption(
-            f"({latest_tick.get('timestamp', 'n/a')}) — ticking every 0.2s"
         )
 
 

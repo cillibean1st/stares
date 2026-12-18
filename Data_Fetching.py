@@ -158,12 +158,29 @@ def build_rolling_ratings(
 
 
 def get_company_name(ticker: str) -> str:
+    if not ticker:
+        return ""
     try:
-        info = yf.Ticker(ticker).info
+        asset = yf.Ticker(ticker)
+        info = asset.info
         if isinstance(info, dict):
-            return info.get("longName") or info.get("shortName") or ticker
+            for key in ("longName", "shortName", "displayName"):
+                val = info.get(key)
+                if val and str(val).strip():
+                    return str(val).strip()
     except Exception:
         pass
+
+    try:
+        fast = getattr(yf.Ticker(ticker), "fast_info", None)
+        if fast is not None:
+            for attr in ("long_name", "short_name"):
+                val = getattr(fast, attr, None)
+                if val and str(val).strip():
+                    return str(val).strip()
+    except Exception:
+        pass
+
     return ticker
 
 
